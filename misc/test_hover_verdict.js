@@ -177,15 +177,15 @@ test('buildVerdictPrompt includes URL and text in the user message', () => {
 });
 
 test('resolveModel maps retired DeepSeek ids forward and leaves others alone', () => {
-  assert.equal(core.resolveModel('deepseek-chat'), 'deepseek-v4-flash');
+  assert.equal(core.resolveModel('deepseek-chat'), 'deepseek-flash');
   assert.equal(core.resolveModel('deepseek-reasoner'), 'deepseek-v4-pro');
-  assert.equal(core.resolveModel('deepseek-v4-flash'), 'deepseek-v4-flash');
+  assert.equal(core.resolveModel('deepseek-v4-flash'), 'deepseek-flash');
   assert.equal(core.resolveModel('gpt-4o-mini'), 'gpt-4o-mini', 'other providers untouched');
   assert.equal(core.resolveModel(''), '', 'blank stays blank so the caller can default');
 });
 
-test('thinkingOpts disables thinking for deepseek v-series only', () => {
-  assert.deepEqual(core.thinkingOpts('deepseek-v4-flash'), { thinking: { type: 'disabled' } });
+test('thinkingOpts disables thinking for deepseek thinking models only', () => {
+  assert.deepEqual(core.thinkingOpts('deepseek-flash'), { thinking: { type: 'disabled' } });
   assert.deepEqual(core.thinkingOpts('deepseek-v4-pro'), { thinking: { type: 'disabled' } });
   // an unknown top-level field is a 400 on OpenAI and most compatible servers
   assert.deepEqual(core.thinkingOpts('gpt-4o-mini'), {});

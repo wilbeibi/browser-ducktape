@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Prompt Enhancer
-// @version      4.2.2
+// @version      4.2.3
 // @description  One-click prompt enhancement for AI chat interfaces
 // @author       wilbeibi
 // @namespace    https://github.com/wilbeibi/browser-ducktape
@@ -26,13 +26,14 @@
     'use strict';
 
     const DEFAULT_URL   = 'https://api.deepseek.com/v1/chat/completions';
-    const DEFAULT_MODEL = 'deepseek-v4-flash';
+    const DEFAULT_MODEL = 'deepseek-flash';
 
     // DeepSeek retired 'deepseek-chat'/'deepseek-reasoner' on 2026-07-24 and the
     // API now rejects them. Changing DEFAULT_MODEL only helps new installs — anyone
     // who ever opened settings has the dead id in GM storage — so map it forward.
     const LEGACY_MODELS = {
-        'deepseek-chat':     'deepseek-v4-flash',
+        'deepseek-chat':     'deepseek-flash',
+        'deepseek-v4-flash': 'deepseek-flash',
         'deepseek-reasoner': 'deepseek-v4-pro',
     };
     const resolveModel = m => LEGACY_MODELS[m] || m; // '' stays '' so callers can fall back
@@ -54,7 +55,7 @@
     };
     const thinkingOpts = (m, url) =>
         isOpenRouter(url)              ? { reasoning: { exclude: true } } :
-        /^deepseek-v\d/i.test(m || '') ? { thinking: { type: 'disabled' } } : {};
+        /^deepseek-(v\d|flash)/i.test(m || '') ? { thinking: { type: 'disabled' } } : {};
 
     function getConfig() {
         return {

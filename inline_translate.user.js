@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Inline Article Translator (LLM)
-// @version      1.12.0
+// @version      1.12.1
 // @description  Immersive-Translate-style bilingual inline translation powered by any OpenAI-compatible LLM API. Streams results, prioritizes the paragraph you're reading, prefetches the rest of the article, select-to-translate (划词翻译), caches locally. Supports ChatGPT / Claude / Gemini answers and deep-research reports, translating each paragraph as it settles.
 // @author       wilbeibi
 // @namespace    https://github.com/wilbeibi/browser-ducktape
@@ -24,7 +24,7 @@
     'use strict';
 
     const DEFAULT_URL   = 'https://api.deepseek.com/v1/chat/completions';
-    const DEFAULT_MODEL = 'deepseek-v4-flash';
+    const DEFAULT_MODEL = 'deepseek-flash';
     const DEFAULT_LANG  = 'Simplified Chinese (简体中文)';
     const MW_CACHE_KEY = 'MW_PRONUNCIATION_CACHE_V1';
     const MW_CACHE_TTL = 30 * 24 * 60 * 60 * 1000;
@@ -34,7 +34,8 @@
     // API now rejects them. Changing DEFAULT_MODEL only helps new installs — anyone
     // who ever opened settings has the dead id in GM storage — so map it forward.
     const LEGACY_MODELS = {
-        'deepseek-chat':     'deepseek-v4-flash',
+        'deepseek-chat':     'deepseek-flash',
+        'deepseek-v4-flash': 'deepseek-flash',
         'deepseek-reasoner': 'deepseek-v4-pro',
     };
     const resolveModel = m => LEGACY_MODELS[m] || m; // '' stays '' so callers can fall back
@@ -57,7 +58,7 @@
     };
     const thinkingOpts = (m, url) =>
         isOpenRouter(url)              ? { reasoning: { exclude: true } } :
-        /^deepseek-v\d/i.test(m || '') ? { thinking: { type: 'disabled' } } : {};
+        /^deepseek-(v\d|flash)/i.test(m || '') ? { thinking: { type: 'disabled' } } : {};
 
     // Setup presets. The URL and model fields stay free text — any
     // OpenAI-compatible endpoint works, and no list can stay current — so these
@@ -66,7 +67,7 @@
     // ('deepseek/deepseek-chat'), and a bare id 404s there.
     const PROVIDERS = [
         { id: 'deepseek', name: 'DeepSeek', url: DEFAULT_URL,
-          models: ['deepseek-v4-flash', 'deepseek-v4-pro'] },
+          models: ['deepseek-flash', 'deepseek-v4-pro'] },
         { id: 'openrouter', name: 'OpenRouter', url: 'https://openrouter.ai/api/v1/chat/completions',
           models: ['deepseek/deepseek-chat', 'openai/gpt-4o-mini',
                    'google/gemini-2.5-flash-lite', 'anthropic/claude-sonnet-4.5'] },

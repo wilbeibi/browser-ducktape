@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         Hover Link Verdict
-// @version      0.5.3
+// @version      0.5.4
 // @description  Hover a link, get a fast "should I click this?" verdict. Instant URL layer -> direct fetch -> Reader fallback -> gated LLM one-liner. No screenshots. LLM via any OpenAI-compatible endpoint (DeepSeek by default), configured the same way as the inline translator.
 // @author       wilbeibi
 // @namespace    https://github.com/wilbeibi/browser-ducktape
@@ -156,7 +156,8 @@ const core = (() => {
   // ever opened settings has the dead id in GM storage — so map it forward.
   // '' stays '' so callers can fall back to their own default.
   const LEGACY_MODELS = {
-    'deepseek-chat':     'deepseek-v4-flash',
+    'deepseek-chat':     'deepseek-flash',
+    'deepseek-v4-flash': 'deepseek-flash',
     'deepseek-reasoner': 'deepseek-v4-pro',
   };
   function resolveModel(m) { return LEGACY_MODELS[m] || m; }
@@ -181,7 +182,7 @@ const core = (() => {
 
   function thinkingOpts(model, url) {
     if (isOpenRouter(url)) return { reasoning: { exclude: true } };
-    return /^deepseek-v\d/i.test(model || '') ? { thinking: { type: 'disabled' } } : {};
+    return /^deepseek-(v\d|flash)/i.test(model || '') ? { thinking: { type: 'disabled' } } : {};
   }
 
   function parseHeadResponse(r, url) {
@@ -358,7 +359,7 @@ if (typeof module !== 'undefined' && module.exports) {
   const T_HIDE    = 180;
 
   const DEFAULT_URL   = 'https://api.deepseek.com/v1/chat/completions';
-  const DEFAULT_MODEL = 'deepseek-v4-flash';
+  const DEFAULT_MODEL = 'deepseek-flash';
   const READER_URL    = 'https://r.jina.ai/';
   const DISABLED_HOSTS_KEY = 'DISABLED_HOSTS';
 
