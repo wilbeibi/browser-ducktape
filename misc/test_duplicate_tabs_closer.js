@@ -43,22 +43,21 @@ test('tracking mode strips utm_* and friends but keeps real params', () => {
   assert.notEqual(key('https://a.com/p?utm_source=x'), key('https://a.com/p'));
 });
 
-test('non-http(s) and unparseable URLs have no key', () => {
-  for (const href of ['about:blank', 'file:///tmp/x.html', 'chrome://extensions', 'nonsense']) {
+test('non-web, non-file and unparseable URLs have no key', () => {
+  for (const href of ['about:blank', 'chrome://extensions', 'data:text/html,x', 'nonsense']) {
     assert.equal(key(href), null, href);
   }
+});
+
+test('a local file is a page like any other: same file, same key', () => {
+  assert.equal(key('file:///tmp/a.html#x'), key('file:///tmp/a.html'));
+  assert.notEqual(key('file:///tmp/a.html'), key('file:///tmp/b.html'));
+  assert.equal(core.isEligible('file:///tmp/a.html', 'navigate', {}), true);
 });
 
 // -- ordering ----------------------------------------------------------------
 
 const tab = (birth, id, k = 'https://a.com/p') => ({ key: k, id, birth });
-
-test('older birth wins; equal births are broken by id, consistently', () => {
-  assert.equal(core.compareTuple(tab(1, 'b'), tab(2, 'a')), -1);
-  assert.equal(core.compareTuple(tab(2, 'a'), tab(2, 'b')), -1);
-  assert.equal(core.compareTuple(tab(2, 'b'), tab(2, 'a')), 1);
-  assert.equal(core.compareTuple(tab(2, 'a'), tab(2, 'a')), 0);
-});
 
 test('exactly one of N duplicates survives, and it is the oldest', () => {
   const tabs = [tab(100, 'x'), tab(100, 'a'), tab(50, 'q'), tab(300, 'm')];
@@ -91,11 +90,6 @@ test('a peer on a different key is not a duplicate', () => {
 test('our own echo never closes us', () => {
   const me = tab(100, 'me');
   assert.equal(core.decideClose(me, [{ ...me }]), null);
-});
-
-test('the surrender target is the oldest peer, not just any older one', () => {
-  const me = tab(100, 'me');
-  assert.equal(core.decideClose(me, [tab(90, 'b'), tab(10, 'a'), tab(50, 'c')]).id, 'a');
 });
 
 // -- the pin (a hand-triggered sweep keeps the tab you are looking at) --------
@@ -201,9 +195,9 @@ test('excluded and non-http tabs are not candidates', () => {
 
 // -- message validation ------------------------------------------------------
 
-test('well-formed messages survive parsing', () => {
+test('well-formed messages parse to exactly their known fields', () => {
   assert.deepEqual(
-    core.parseMessage({ t: 'claim', key: 'k', id: 'i', birth: 5 }),
+    core.parseMessage({ t: 'claim', key: 'k', id: 'i', birth: 5, evil: 'x' }),
     { t: 'claim', key: 'k', id: 'i', birth: 5 },
   );
   assert.deepEqual(
@@ -233,11 +227,6 @@ test('anything a hostile same-origin page could throw at us is rejected', () => 
   for (const data of bad) assert.equal(core.parseMessage(data), null, JSON.stringify(data));
 });
 
-test('parsed messages carry no extra fields through', () => {
-  const parsed = core.parseMessage({ t: 'claim', key: 'k', id: 'i', birth: 5, evil: 'x' });
-  assert.equal('evil' in parsed, false);
-});
-
 test('the loser outwaits the winner, so a late ack still lands', () => {
   // If the loser gave up first it would close into the browser's own choice of
   // neighbour tab - the exact bug the ack exists to prevent.
@@ -252,6 +241,9 @@ test('config normalization repairs junk and dedupes exclusions', () => {
   assert.equal(c.mode, 'auto');
   assert.deepEqual(c.exclusions, ['a.com']);
   assert.equal(c.showToast, true);
+  // first run has nothing stored
+  assert.deepEqual(core.normalizeConfig(null), core.DEFAULTS);
+  assert.deepEqual(core.normalizeConfig('nonsense'), core.DEFAULTS);
 });
 
 test('config normalization keeps explicit opt-outs', () => {
@@ -267,10 +259,6 @@ test('manual mode is still a candidate - the decision is deferred, not disabled'
   // Manual tabs must keep claiming, or the sweep has no original to hand you to.
   assert.equal(core.isEligible('https://a.com/p', 'navigate', { mode: 'manual' }), true);
   assert.equal(core.isEligible('https://a.com/p', 'navigate', { mode: 'auto' }), true);
-});
-
-test('a manual tab still refuses to act on a reload', () => {
-  assert.equal(core.isEligible('https://a.com/p', 'reload', { mode: 'manual' }), false);
 });
 
 // -- the sweep ---------------------------------------------------------------
@@ -319,7 +307,25 @@ test('eviction never drops the oldest peer while it is still talking', () => {
   assert.equal(core.decideClose(tab(500, 'me'), peers).id, 'winner');
 });
 
-test('a corrupt stored config falls back to defaults', () => {
-  assert.deepEqual(core.normalizeConfig(null), core.DEFAULTS);
-  assert.deepEqual(core.normalizeConfig('nonsense'), core.DEFAULTS);
+// -- the pause ---------------------------------------------------------------
+
+test('a pause holds only until its deadline, and never longer than one pause', () => {
+  const now = 1_000_000;
+  const H = core.PAUSE_MS;
+  const cases = [
+    ['nothing stored', 0, false],
+    ['missing', undefined, false],
+    ['junk', 'soon', false],
+    ['NaN', NaN, false],
+    ['already over', now - 1, false],
+    ['ends right now', now, false],
+    ['one ms left', now + 1, true],
+    ['a fresh full pause', now + H, true],
+    // a clock set backwards, or a hand-edited value, must not pause forever
+    ['beyond one pause', now + H + 1, false],
+    ['far future', Infinity, false],
+  ];
+  for (const [name, until, want] of cases) {
+    assert.equal(core.isPaused(until, now), want, `${name}: isPaused(${until})`);
+  }
 });

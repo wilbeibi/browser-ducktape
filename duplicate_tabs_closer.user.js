@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Duplicate Tabs Closer
-// @version      1.4.0
-// @description  Opening a page you already have open closes the new tab and jumps you to the old one - automatically, or on demand from a single menu command that sweeps every tab you have open and keeps the one you are looking at. No extension, no tab API: duplicate tabs find each other over a same-origin BroadcastChannel.
+// @version      1.5.0
+// @description  Opening a page you already have open closes the new tab and jumps you to the old one - automatically, or on demand from a single menu command that sweeps every tab you have open and keeps the one you are looking at. Pause it for an hour while an agent drives the browser. No extension, no tab API: duplicate tabs find each other over a same-origin BroadcastChannel.
 // @author       wilbeibi
 // @namespace    https://github.com/wilbeibi/browser-ducktape
 // @license      MIT
@@ -10,6 +10,7 @@
 // @downloadURL  https://raw.githubusercontent.com/wilbeibi/browser-ducktape/main/duplicate_tabs_closer.user.js
 // @updateURL    https://raw.githubusercontent.com/wilbeibi/browser-ducktape/main/duplicate_tabs_closer.user.js
 // @match        *://*/*
+// @match        file:///*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addStyle
@@ -38,6 +39,10 @@
 // birth, id), so mutual suicide stays impossible even if two windows sweep at
 // the same moment.
 //
+// A pause stops all of it - automatic closes and sweeps alike - until a
+// deadline in GM storage runs out. It exists for agents driving the browser,
+// for whom a tab that closes itself is a lost handle, not a convenience.
+//
 // The pure part of that (no DOM, no GM_*, no BroadcastChannel) lives in `core`
 // and is exercised by misc/test_duplicate_tabs_closer.js.
 // ---------------------------------------------------------------------------
@@ -54,6 +59,7 @@ const core = (() => {
 
   const MAX_PEERS = 32;
   const MODES = ['auto', 'manual'];
+  const PAUSE_MS = 60 * 60 * 1000;
 
   const DEFAULTS = {
     mode: 'auto',        // 'auto' closes duplicates as they appear; 'manual' waits
@@ -77,11 +83,15 @@ const core = (() => {
   };
 
   // The comparison key for "is this the same page?". Returns null for anything
-  // this script must not act on (non-http(s), unparseable).
+  // this script must not act on (not http(s) or file, unparseable). Local files
+  // qualify because Chrome gives every file:// page the one origin "file://", so
+  // their BroadcastChannel reaches each other like any site's.
+  const PROTOCOLS = new Set(['http:', 'https:', 'file:']);
+
   function normalizeKey(href, mode) {
     let u;
     try { u = new URL(href); } catch { return null; }
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (!PROTOCOLS.has(u.protocol)) return null;
     if (mode === 'exact') return u.href;
 
     u.hash = '';
@@ -206,6 +216,15 @@ const core = (() => {
     return null;
   }
 
+  // A pause is a deadline, never an on/off flag: a crashed agent or a closed tab
+  // cannot leave closing switched off, because the value simply runs out. A
+  // deadline further out than one full pause (junk, a clock set backwards) is
+  // ignored for the same reason.
+  function isPaused(until, now) {
+    return typeof until === 'number' && Number.isFinite(until)
+      && now < until && until - now <= PAUSE_MS;
+  }
+
   const cleanList = (list) => (Array.isArray(list)
     ? [...new Set(list.map((e) => String(e || '').trim()).filter(Boolean))]
     : []);
@@ -222,9 +241,10 @@ const core = (() => {
 
   return {
     CHANNEL, HOLD_WINDOW_MS, FOCUS_ACK_MS, CLOSE_WAIT_MS, CLOSE_FALLBACK_MS,
-    TOAST_MS, MAX_PEERS, MODES, DEFAULTS,
+    TOAST_MS, MAX_PEERS, MODES, DEFAULTS, PAUSE_MS,
     isTrackingParam, normalizeKey, compareTuple, decideClose, addPeer,
-    isExcluded, matchesList, mayPin, isEligible, isSweepable, parseMessage, normalizeConfig,
+    isExcluded, matchesList, mayPin, isEligible, isSweepable, isPaused, parseMessage,
+    normalizeConfig,
   };
 })();
 
@@ -243,6 +263,8 @@ if (typeof module !== 'undefined' && module.exports) {
   const STORE_KEY = 'dtc_config';
   const SWEEP_KEY = 'dtc_sweep';
   const SWEEP_WINDOW_MS = 4000;
+  const PAUSE_KEY = 'dtc_pause_until';
+  const PAUSE_EVENT = 'ducktape:dtc-pause';
   const IS_MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || '');
   const REOPEN_HINT = IS_MAC ? '⌘⇧T' : 'Ctrl+Shift+T';
 
@@ -282,6 +304,31 @@ if (typeof module !== 'undefined' && module.exports) {
     GM_setValue(STORE_KEY, JSON.stringify(cfg));
   }
 
+  // -- pause ----------------------------------------------------------------
+  // Read at every decision, never cached: GM storage is shared by every tab, so
+  // a pause set anywhere holds in tabs that loaded long before it.
+  function pausedUntil() {
+    const until = Number(GM_getValue(PAUSE_KEY, 0));
+    return core.isPaused(until, Date.now()) ? until : 0;
+  }
+
+  // Renewing restarts the hour; it never stacks.
+  function pause() {
+    GM_setValue(PAUSE_KEY, Date.now() + core.PAUSE_MS);
+    showToast(`Duplicate closing paused until ${clock(pausedUntil())}`);
+  }
+
+  function resume() {
+    GM_setValue(PAUSE_KEY, 0);
+    showToast('Duplicate closing resumed');
+  }
+
+  const togglePause = () => (pausedUntil() ? resume() : pause());
+
+  function clock(t) {
+    return new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
   function navType() {
     try {
       return performance.getEntriesByType('navigation')[0]?.type || '';
@@ -313,7 +360,9 @@ if (typeof module !== 'undefined' && module.exports) {
 
   function onMessage(ev) {
     const msg = core.parseMessage(ev.data);
-    if (!msg || !state.self || msg.id === state.self.id) return;
+    if (!msg || msg.id === state.id) return;
+    softNav(); // answer for the page we are on now, not the one we loaded
+    if (!state.self) return;
 
     if (msg.t === 'focus') {
       if (msg.target !== state.self.id || msg.key !== state.self.key) return;
@@ -347,6 +396,14 @@ if (typeof module !== 'undefined' && module.exports) {
     const winner = core.decideClose(state.self, state.peers);
     if (!winner) return; // nobody older yet; a later claim can still decide this
     state.winner = winner;
+    // A pause means an agent may be driving this browser, and a tab closing
+    // under it reads as "tab gone" - often answered by reopening the same URL.
+    // A duplicate born during a pause therefore keeps its place for good, as if
+    // you had pressed "Keep both"; only the next real navigation re-decides.
+    if (pausedUntil()) {
+      state.canClose = false;
+      return;
+    }
     // Manual mode stops here on an ordinary load: it only remembers that this
     // tab is a duplicate. A sweep is an explicit request, so it goes through.
     if (cfg.mode !== 'auto' && !state.sweeping) return;
@@ -399,6 +456,12 @@ if (typeof module !== 'undefined' && module.exports) {
   // So the sweep travels over GM storage, and each tab that hears it re-runs
   // the ordinary same-origin claim on its own channel.
   function requestSweep() {
+    // A sweep closes background tabs - exactly the ones an agent works in.
+    const until = pausedUntil();
+    if (until) {
+      showToast(`Paused until ${clock(until)} · resume to sweep`);
+      return;
+    }
     GM_setValue(SWEEP_KEY, `${Date.now()}:${state.id}`);
     runSweep(true);
   }
@@ -409,7 +472,8 @@ if (typeof module !== 'undefined' && module.exports) {
   // which runs off a channel message and is not throttled. The timer below only
   // ends the sweep and reports the negative case, where being late is harmless.
   function runSweep(local) {
-    if (!state.self || state.decided) return;
+    softNav();
+    if (!state.self || state.decided || pausedUntil()) return;
     if (!core.isSweepable(location.href, cfg)) return;
     state.sweeping = true;
     state.peers = [];
@@ -439,6 +503,12 @@ if (typeof module !== 'undefined' && module.exports) {
     setTimeout(showBanner, core.CLOSE_FALLBACK_MS);
   }
 
+  // pushState - how Claude, ChatGPT and most SPAs route - fires no event we can
+  // hear, and wrapping history from our isolated world would not see the page's
+  // calls. So instead of polling, everything that acts on our key re-checks the
+  // URL first. Without that, a tab that opened at /new and became /chat/<id>
+  // keeps holding /new, and every fresh new-chat tab closes into a different
+  // conversation.
   function softNav() {
     if (location.href === state.lastHref) return;
     if (state.decided) return;
@@ -466,6 +536,13 @@ if (typeof module !== 'undefined' && module.exports) {
         if (remote) runSweep(false);
       });
     }
+
+    // The one control a page can reach, on purpose: an agent driving this
+    // browser cannot click a manager menu, but it can run script in a tab:
+    //   document.dispatchEvent(new Event('ducktape:dtc-pause'))
+    // Every page can fire it too, so it may only switch closing OFF, for one
+    // bounded hour - never resume, never sweep, never close anything.
+    document.addEventListener(PAUSE_EVENT, pause);
 
     // Soft navigations, without a permanent poll running on every site.
     window.addEventListener('hashchange', softNav);
@@ -607,6 +684,18 @@ if (typeof module !== 'undefined' && module.exports) {
       }
       modeRowTop.append(modeTopLabel, modeSel);
 
+      const pauseRow = document.createElement('div');
+      pauseRow.className = 'dtc-row';
+      const pauseLabel = document.createElement('label');
+      const pauseBtn = button('', () => { togglePause(); renderPause(); });
+      const renderPause = () => {
+        const until = pausedUntil();
+        pauseLabel.textContent = until ? `Paused until ${clock(until)}` : 'Not paused';
+        pauseBtn.textContent = until ? 'Resume' : 'Pause 1 hour';
+      };
+      renderPause();
+      pauseRow.append(pauseLabel, pauseBtn);
+
       const modeRow = document.createElement('div');
       modeRow.className = 'dtc-row';
       const modeLabel = document.createElement('label');
@@ -661,7 +750,7 @@ if (typeof module !== 'undefined' && module.exports) {
         button('Close', () => el.remove()),
       );
 
-      el.append(modeRowTop, toast.row, modeRow, exLabel, exList, hint,
+      el.append(modeRowTop, pauseRow, toast.row, modeRow, exLabel, exList, hint,
         keepLabel, keepList, keepHint, actions);
       document.body.appendChild(el);
     });
@@ -686,10 +775,13 @@ if (typeof module !== 'undefined' && module.exports) {
     return { row, input };
   }
 
-  // Two commands, in the order you reach for them: the sweep, then settings.
-  // Turning the script off is the manager's job, not ours.
+  // In the order you reach for them: the sweep, the pause, then settings.
+  // Turning the script off for good is the manager's job, not ours. The pause
+  // also lives in the settings panel, which Alt+Shift+D opens where there is no
+  // menu (Safari).
   if (typeof GM_registerMenuCommand === 'function') {
     GM_registerMenuCommand('Close duplicate tabs everywhere', requestSweep);
+    GM_registerMenuCommand('Pause / resume closing (1 hour)', togglePause);
     GM_registerMenuCommand('Duplicate Tabs Closer: settings', openSettings);
   }
 
